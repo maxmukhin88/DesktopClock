@@ -197,6 +197,108 @@ public static class WindowUtil
         }
     }
 
+    /// <summary>
+    /// Where the user put the window, in screen pixels, and the bounds of the monitor it was on at the time.
+    /// </summary>
+    public readonly record struct ScreenAnchor(Rect Window, Rect Monitor);
+
+    /// <summary>
+    /// Returns where the window is now and the monitor it's on, so it can be put back after the displays change.
+    /// </summary>
+    public static ScreenAnchor? GetScreenAnchor(this Window window)
+    {
+        var hwnd = new WindowInteropHelper(window).Handle;
+        if (hwnd == IntPtr.Zero || window.WindowState == WindowState.Minimized || !GetWindowRect(hwnd, out var rect))
+            return null;
+
+        var monitor = new MonitorInfo { cbSize = Marshal.SizeOf<MonitorInfo>() };
+        if (!GetMonitorInfo(MonitorFromRect(ref rect, MONITOR_DEFAULTTONEAREST), ref monitor))
+            return null;
+
+        return new ScreenAnchor(rect.ToRect(), monitor.rcMonitor.ToRect());
+    }
+
+    /// <summary>
+    /// Puts the window back where the user left it after the displays change while the app is running, or as close as the current monitors allow (#213).
+    /// </summary>
+    /// <remarks>
+    /// Closing the lid of a laptop that mirrors to a projector or TV switches to the external display alone, often at another resolution, which leaves a clock near the edge outside the screen.
+    /// Windows only moves ordinary windows back onto a monitor, not tool windows (Hide from Alt+Tab), and never ones that stick out only partly.
+    /// Moving from the anchor rather than the current position means the clock goes back to its exact spot once the original displays return, such as when the lid is opened again.
+    /// </remarks>
+    public static void MoveToAnchor(this Window window, ScreenAnchor anchor, bool rightAligned)
+    {
+        var hwnd = new WindowInteropHelper(window).Handle;
+        if (hwnd == IntPtr.Zero || window.WindowState == WindowState.Minimized || !GetWindowRect(hwnd, out var current))
+            return;
+
+        var size = new Size(current.Right - current.Left, current.Bottom - current.Top);
+
+        // A right-aligned clock grows to the left, so its right edge is what stays put.
+        var left = rightAligned ? anchor.Window.Right - size.Width : anchor.Window.Left;
+        var target = ToNativeRect(new Point(left, anchor.Window.Top), size);
+
+        if (!IsFullyOnScreen(target))
+        {
+            var monitor = new MonitorInfo { cbSize = Marshal.SizeOf<MonitorInfo>() };
+            if (!GetMonitorInfo(MonitorFromRect(ref target, MONITOR_DEFAULTTONEAREST), ref monitor))
+                return;
+
+            target = ToNativeRect(GetAnchoredPosition(anchor, monitor.rcMonitor.ToRect(), size), size);
+        }
+
+        if (target.Left != current.Left || target.Top != current.Top)
+            SetWindowPos(hwnd, IntPtr.Zero, target.Left, target.Top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+
+        static NativeRect ToNativeRect(Point position, Size size)
+        {
+            var left = (int)Math.Round(position.X);
+            var top = (int)Math.Round(position.Y);
+            return new() { Left = left, Top = top, Right = left + (int)size.Width, Bottom = top + (int)size.Height };
+        }
+
+        static bool IsFullyOnScreen(NativeRect rect)
+        {
+            var left = GetSystemMetrics(SM_XVIRTUALSCREEN);
+            var top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+            return rect.Left >= left && rect.Top >= top &&
+                rect.Right <= left + GetSystemMetrics(SM_CXVIRTUALSCREEN) &&
+                rect.Bottom <= top + GetSystemMetrics(SM_CYVIRTUALSCREEN) &&
+                MonitorFromRect(ref rect, MONITOR_DEFAULTTONULL) != IntPtr.Zero;
+        }
+    }
+
+    /// <summary>
+    /// Returns where to put a window of the given size on another monitor, keeping the same distance from whichever edges of its old monitor it was closest to, so a clock in a corner stays in that corner.
+    /// </summary>
+    /// <remarks>
+    /// The result is always fully inside the monitor, even when the old distance doesn't fit.
+    /// </remarks>
+    public static Point GetAnchoredPosition(ScreenAnchor anchor, Rect monitor, Size size)
+    {
+        var (window, old) = (anchor.Window, anchor.Monitor);
+
+        var fromLeft = window.Left - old.Left;
+        var fromRight = old.Right - window.Right;
+        var left = fromLeft <= fromRight ? monitor.Left + fromLeft : monitor.Right - fromRight - size.Width;
+
+        var fromTop = window.Top - old.Top;
+        var fromBottom = old.Bottom - window.Bottom;
+        var top = fromTop <= fromBottom ? monitor.Top + fromTop : monitor.Bottom - fromBottom - size.Height;
+
+        return new Point(
+            Math.Max(monitor.Left, Math.Min(left, monitor.Right - size.Width)),
+            Math.Max(monitor.Top, Math.Min(top, monitor.Bottom - size.Height)));
+    }
+
+    [DllImport("user32.dll")]
+    private static extern int GetSystemMetrics(int index);
+
+    private const int SM_XVIRTUALSCREEN = 76;
+    private const int SM_YVIRTUALSCREEN = 77;
+    private const int SM_CXVIRTUALSCREEN = 78;
+    private const int SM_CYVIRTUALSCREEN = 79;
+
     private const uint MONITOR_DEFAULTTONULL = 0;
     private const uint MONITOR_DEFAULTTONEAREST = 2;
 
