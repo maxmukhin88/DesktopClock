@@ -9,6 +9,7 @@ using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Threading;
 using DesktopClock.Properties;
 using DesktopClock.Utilities;
 using H.NotifyIcon;
@@ -34,6 +35,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private FullscreenHideManager _fullscreenHideManager;
     private DesktopPinner _desktopPinner;
     private readonly WheelNotches _wheelNotches = new();
+    private readonly DispatcherTimer _displayChangeTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
+    private WindowUtil.ScreenAnchor? _anchor;
 
 #pragma warning disable CS0067 // The event 'MainWindow.PropertyChanged' is never used. Handled by Fody.
     public event PropertyChangedEventHandler PropertyChanged;
@@ -90,6 +93,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
         SystemEvents.TimeChanged += SystemEvents_TimeChanged;
         SystemEvents.UserPreferenceChanged += SystemEvents_UserPreferenceChanged;
+        SystemEvents.DisplaySettingsChanged += SystemEvents_DisplaySettingsChanged;
+        _displayChangeTimer.Tick += DisplayChangeTimer_Tick;
     }
 
     /// <summary>
@@ -131,6 +136,38 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
     private static extern int GetUserDefaultLocaleName(StringBuilder localeName, int size);
+
+    /// <summary>
+    /// Waits for the displays to settle after a monitor is connected, disconnected, turned off with the lid or changes resolution, since Windows reports several changes in a row and still moves windows and the taskbar around in between.
+    /// </summary>
+    private void SystemEvents_DisplaySettingsChanged(object sender, EventArgs e)
+    {
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            _displayChangeTimer.Stop();
+            _displayChangeTimer.Start();
+        }));
+    }
+
+    /// <summary>
+    /// Puts the clock back where the user left it, or as close as the current displays allow (#213).
+    /// </summary>
+    private void DisplayChangeTimer_Tick(object sender, EventArgs e)
+    {
+        _displayChangeTimer.Stop();
+        if (_anchor is not { } anchor)
+            return;
+
+        // The anchor itself stays as it was, so the clock returns to the same spot when the original displays come back.
+        PixelShifter?.ClearShift(this);
+        this.MoveToAnchor(anchor, Settings.Default.RightAligned);
+        PixelShifter?.UpdateBasePosition(this);
+    }
+
+    /// <summary>
+    /// Remembers where the user put the clock, to return to after the displays change.
+    /// </summary>
+    private void RememberAnchor() => _anchor = this.GetScreenAnchor() ?? _anchor;
 
     /// <summary>
     /// Picks up a new Windows time zone, such as after traveling, which .NET otherwise keeps until the app restarts.
@@ -239,6 +276,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         ThemeManager.ThemeChanged -= ThemeManager_ThemeChanged;
         SystemEvents.TimeChanged -= SystemEvents_TimeChanged;
         SystemEvents.UserPreferenceChanged -= SystemEvents_UserPreferenceChanged;
+        SystemEvents.DisplaySettingsChanged -= SystemEvents_DisplaySettingsChanged;
+        _displayChangeTimer.Stop();
 
         _systemClockTimer.SecondChanged -= SystemClockTimer_SecondChanged;
         _systemClockTimer.Dispose();
@@ -479,6 +518,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             DragMove();
             PixelShifter?.UpdateBasePosition(this);
             Settings.Default.Placement = this.GetPlacement();
+            RememberAnchor();
             UpdateTimeString();
 
             _systemClockTimer.Start();
@@ -508,6 +548,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         ApplyWindowVisibilitySettings();
         this.RestorePlacement(Settings.Default.Placement);
         PixelShifter?.UpdateBasePosition(this);
+        RememberAnchor();
         this.SnapWhileDragging();
         UpdateDesktopPinner();
 
@@ -642,6 +683,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
         PixelShifter?.UpdateBasePosition(this);
         Settings.Default.Placement = this.GetPlacement();
+        RememberAnchor();
         e.Handled = true;
     }
 
