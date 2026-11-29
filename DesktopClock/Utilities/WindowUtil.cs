@@ -6,6 +6,8 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using WpfWindowPlacement;
 using static DesktopClock.NativeMethods;
+using Point = System.Windows.Point;
+using Size = System.Windows.Size;
 
 namespace DesktopClock;
 
@@ -200,7 +202,18 @@ public static class WindowUtil
     /// <summary>
     /// Where the user put the window, in screen pixels, and the bounds of the monitor it was on at the time.
     /// </summary>
-    public readonly record struct ScreenAnchor(Rect Window, Rect Monitor);
+    public readonly struct ScreenAnchor
+    {
+        public ScreenAnchor(Rect window, Rect monitor)
+        {
+            Window = window;
+            Monitor = monitor;
+        }
+
+        public Rect Window { get; }
+
+        public Rect Monitor { get; }
+    }
 
     /// <summary>
     /// Returns where the window is now and the monitor it's on, so it can be put back after the displays change.
