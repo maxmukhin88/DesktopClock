@@ -265,6 +265,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     /// </summary>
     public void Exit()
     {
+        DiagLog.Write("Exit from the menu");
         Application.Current.Shutdown();
     }
 
@@ -272,6 +273,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     protected override void OnClosed(EventArgs e)
     {
+        DiagLog.Write("Closed");
         Settings.Default.PropertyChanged -= Settings_PropertyChanged;
         ThemeManager.ThemeChanged -= ThemeManager_ThemeChanged;
         SystemEvents.TimeChanged -= SystemEvents_TimeChanged;
@@ -544,6 +546,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private void Window_SourceInitialized(object sender, EventArgs e)
     {
+        DiagLog.Attach(this);
+
         // Apply the window styles before restoring the placement, because Windows reads it in screen coordinates for tool windows (Hide from Alt+Tab) but relative to the work area otherwise, so restoring it first moves the clock down by the height of a top taskbar on every start.
         ApplyWindowVisibilitySettings();
         this.RestorePlacement(Settings.Default.Placement);
