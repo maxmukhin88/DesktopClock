@@ -6,7 +6,9 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows;
 using System.Windows.Interop;
+using System.Windows.Media;
 using System.Windows.Threading;
+using Microsoft.Win32;
 
 namespace DesktopClock.Utilities;
 
@@ -39,6 +41,12 @@ public static class DiagLog
     private const int OBJID_WINDOW = 0;
 
     private const int DWMWA_CLOAKED = 14;
+
+    private const int GWL_EXSTYLE = -20;
+    private const int WS_EX_TOPMOST = 0x0008;
+    private const int WS_EX_TRANSPARENT = 0x0020;
+    private const uint GW_HWNDPREV = 3;
+    private const uint GA_ROOT = 2;
     private const uint MONITOR_DEFAULTTONULL = 0;
 
     private static readonly TimeSpan CheckInterval = TimeSpan.FromSeconds(15);
@@ -86,11 +94,55 @@ public static class DiagLog
             Write($"Couldn't watch for cloaking ({ex.GetType().Name})");
         }
 
+        SystemEvents.SessionSwitch += (_, e) => LogEventAndCheck($"Session {e.Reason}");
+        SystemEvents.PowerModeChanged += (_, e) => LogEventAndCheck($"Power {e.Mode}");
+        SystemEvents.DisplaySettingsChanged += (_, _) => LogEventAndCheck("Display settings changed");
+        RenderCapability.TierChanged += (_, _) => LogEventAndCheck($"Render tier changed to {RenderCapability.Tier >> 16}");
+
         _lastHeartbeat = DateTime.UtcNow;
         _checkTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = CheckInterval };
         _checkTimer.Tick += (_, _) => CheckState();
         _checkTimer.Start();
         CheckState();
+    }
+
+    /// <summary>
+    /// Logs a lock, unlock, sleep, wake or display change, then checks the window's state right away and again a few seconds later, once things have settled.
+    /// </summary>
+    private static void LogEventAndCheck(string message)
+    {
+        Write(message);
+
+        try
+        {
+            _window?.Dispatcher.BeginInvoke(new Action(() =>
+            {
+                ForceCheck($"just after: {message}");
+                var later = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+                later.Tick += (_, _) =>
+                {
+                    later.Stop();
+                    ForceCheck($"5 s after: {message}");
+                };
+                later.Start();
+            }));
+        }
+        catch
+        {
+        }
+    }
+
+    private static void ForceCheck(string reason)
+    {
+        try
+        {
+            var state = DescribeState(out var looksHidden);
+            Write($"{(looksHidden ? "Check: NOT SHOWING" : "Check: showing")} ({reason}) - {state}");
+        }
+        catch (Exception ex)
+        {
+            Write($"Check failed ({ex.GetType().Name}: {ex.Message})");
+        }
     }
 
     /// <summary>
@@ -134,10 +186,88 @@ public static class DiagLog
         var offScreen = IsOffScreen(out var rect);
         var wpfVisibility = _window?.Visibility.ToString() ?? "?";
         var opacity = _window?.Opacity ?? 1;
+        var exStyle = GetWindowLong(_hwnd, GWL_EXSTYLE);
+        var topmost = (exStyle & WS_EX_TOPMOST) != 0;
+        var clickThrough = (exStyle & WS_EX_TRANSPARENT) != 0;
+        var above = DescribeWindowAbove(rect);
+        var drawn = clickThrough ? "unknown(click-through)" : CountDrawnPoints(rect) > 0 ? "yes" : "NO";
 
-        looksHidden = !visible || minimized || cloaked != 0 || offScreen || wpfVisibility != nameof(Visibility.Visible) || opacity < 0.05;
+        looksHidden = !visible || minimized || cloaked != 0 || offScreen || wpfVisibility != nameof(Visibility.Visible) || opacity < 0.05 || drawn == "NO";
 
-        return $"visible={visible} minimized={minimized} cloaked={DescribeCloaked(cloaked)} offScreen={offScreen} wpf={wpfVisibility} opacity={opacity.ToString("0.##", CultureInfo.InvariantCulture)} at ({rect.Left},{rect.Top})-({rect.Right},{rect.Bottom})";
+        return $"visible={visible} minimized={minimized} cloaked={DescribeCloaked(cloaked)} offScreen={offScreen} wpf={wpfVisibility} opacity={opacity.ToString("0.##", CultureInfo.InvariantCulture)} topmost={topmost} drawn={drawn} above={above} renderTier={RenderCapability.Tier >> 16} at ({rect.Left},{rect.Top})-({rect.Right},{rect.Bottom})";
+    }
+
+    /// <summary>
+    /// Counts points along the middle of the clock where the mouse would land on the clock itself.
+    /// </summary>
+    /// <remarks>
+    /// The clock is a per-pixel transparent window, so the mouse passes through wherever nothing is drawn: no hits at all across the text means the window is there but empty.
+    /// </remarks>
+    private static int CountDrawnPoints(RECT rect)
+    {
+        var hits = 0;
+        var height = rect.Bottom - rect.Top;
+
+        foreach (var fraction in new[] { 0.35, 0.5, 0.65 })
+        {
+            var y = rect.Top + (int)(height * fraction);
+            for (var x = rect.Left + 1; x < rect.Right - 1; x += 2)
+            {
+                var hit = WindowFromPoint(new POINT { X = x, Y = y });
+                if (hit != IntPtr.Zero && GetAncestor(hit, GA_ROOT) == _hwnd)
+                    hits++;
+            }
+        }
+
+        return hits;
+    }
+
+    /// <summary>
+    /// Names the nearest visible window above the clock in the z-order that overlaps it, or "none".
+    /// </summary>
+    private static string DescribeWindowAbove(RECT rect)
+    {
+        var hwnd = _hwnd;
+        for (var i = 0; i < 1000; i++)
+        {
+            hwnd = GetWindow(hwnd, GW_HWNDPREV);
+            if (hwnd == IntPtr.Zero)
+                return "none";
+
+            if (!IsWindowVisible(hwnd) || !GetWindowRect(hwnd, out var other))
+                continue;
+
+            if (DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, out var cloaked, sizeof(int)) == 0 && cloaked != 0)
+                continue;
+
+            if (other.Left >= rect.Right || other.Right <= rect.Left || other.Top >= rect.Bottom || other.Bottom <= rect.Top)
+                continue;
+
+            return DescribeWindow(hwnd);
+        }
+
+        return "too many";
+    }
+
+    private static string DescribeWindow(IntPtr hwnd)
+    {
+        GetWindowThreadProcessId(hwnd, out var processId);
+        var className = new StringBuilder(256);
+        GetClassName(hwnd, className, className.Capacity);
+
+        string processName;
+        try
+        {
+            using var process = Process.GetProcessById((int)processId);
+            processName = process.ProcessName;
+        }
+        catch
+        {
+            processName = "?";
+        }
+
+        var topmost = (GetWindowLong(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+        return $"{processName}.exe/{className}{(topmost ? "/topmost" : "")}";
     }
 
     private static int GetCloaked()
@@ -348,6 +478,25 @@ public static class DiagLog
 
     [DllImport("user32.dll")]
     private static extern IntPtr SetWinEventHook(uint eventMin, uint eventMax, IntPtr module, WinEventDelegate callback, uint processId, uint threadId, uint flags);
+
+    [DllImport("user32.dll")]
+    private static extern int GetWindowLong(IntPtr hwnd, int index);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetWindow(IntPtr hwnd, uint command);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr WindowFromPoint(POINT point);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POINT
+    {
+        public int X;
+        public int Y;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct RECT
