@@ -39,6 +39,7 @@ public static class WindowUtil
     }
 
     private const int GWL_EXSTYLE = -20;
+    private const int WS_EX_TOPMOST = 0x00000008;
     private const int WS_EX_TRANSPARENT = 0x00000020;
     private const int WS_EX_TOOLWINDOW = 0x00000080;
     private const int WS_EX_APPWINDOW = 0x00040000;
@@ -115,10 +116,11 @@ public static class WindowUtil
     }
 
     /// <summary>
-    /// Moves the window back above a taskbar that the shell raised over it.
+    /// Moves the window back above a taskbar that the shell raised over it, or back into the topmost band if it fell out of it.
     /// </summary>
     /// <remarks>
     /// Topmost windows all share one band, so the shell raising itself leaves the clock buried inside it.
+    /// Windows can also, now and then, leave the clock below ordinary windows while it is still marked topmost, so a maximized window hides it until the clock is put back at the top of the band.
     /// Assigning <see cref="Window.Topmost"/> again wouldn't help because WPF only reapplies the z-order when the value changes.
     /// </remarks>
     public static void ReassertTopmost(this Window window)
@@ -126,6 +128,14 @@ public static class WindowUtil
         var hwnd = new WindowInteropHelper(window).Handle;
         if (hwnd == IntPtr.Zero || !GetWindowRect(hwnd, out var clockRect))
             return;
+
+        // Every window above a topmost one is topmost too, so an ordinary window right above the clock means it fell out of the band.
+        var windowAbove = GetWindow(hwnd, GW_HWNDPREV);
+        if (windowAbove != IntPtr.Zero && (GetWindowLong(windowAbove, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0)
+        {
+            SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            return;
+        }
 
         // Only the few topmost windows above the clock are walked, and only a taskbar that actually covers it counts, so menus and other always-on-top windows keep their place.
         for (var above = GetWindow(hwnd, GW_HWNDPREV); above != IntPtr.Zero; above = GetWindow(above, GW_HWNDPREV))
