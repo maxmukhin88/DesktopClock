@@ -4,6 +4,7 @@ using System.Text;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Interop;
+using DesktopClock.Utilities;
 using WpfWindowPlacement;
 using static DesktopClock.NativeMethods;
 using Point = System.Windows.Point;
@@ -41,6 +42,7 @@ public static class WindowUtil
     }
 
     private const int GWL_EXSTYLE = -20;
+    private const int WS_EX_TOPMOST = 0x00000008;
     private const int WS_EX_TRANSPARENT = 0x00000020;
     private const int WS_EX_TOOLWINDOW = 0x00000080;
     private const int WS_EX_APPWINDOW = 0x00040000;
@@ -117,10 +119,11 @@ public static class WindowUtil
     }
 
     /// <summary>
-    /// Moves the window back above a taskbar that the shell raised over it.
+    /// Moves the window back above a taskbar that the shell raised over it, or back into the topmost band if it fell out of it.
     /// </summary>
     /// <remarks>
     /// Topmost windows all share one band, so the shell raising itself leaves the clock buried inside it.
+    /// After a long lock Windows can also leave the clock below ordinary windows while it is still marked topmost, so a maximized browser hides it until the clock is put back at the top of the band.
     /// Assigning <see cref="Window.Topmost"/> again wouldn't help because WPF only reapplies the z-order when the value changes.
     /// </remarks>
     public static void ReassertTopmost(this Window window)
@@ -132,6 +135,15 @@ public static class WindowUtil
         // Only the few topmost windows above the clock are walked, and only a taskbar that actually covers it counts, so menus and other always-on-top windows keep their place.
         for (var above = GetWindow(hwnd, GW_HWNDPREV); above != IntPtr.Zero; above = GetWindow(above, GW_HWNDPREV))
         {
+            // Every window above a topmost one is topmost too, so an ordinary window up here means the clock fell out of the band (#215).
+            // The whole way up is checked because the clock's own hidden windows, like the one for text input, sit right above it and move with it.
+            if ((GetWindowLong(above, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0)
+            {
+                DiagLog.Write("Fell below an ordinary window while topmost, putting it back on top");
+                SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                return;
+            }
+
             if (!IsTaskbar(above) || !IsWindowVisible(above) || !GetWindowRect(above, out var taskbarRect) || !Overlaps(clockRect, taskbarRect))
                 continue;
 
