@@ -132,18 +132,18 @@ public static class WindowUtil
         if (hwnd == IntPtr.Zero || !GetWindowRect(hwnd, out var clockRect))
             return;
 
-        // Every window above a topmost one is topmost too, so an ordinary window right above the clock means it fell out of the band.
-        var windowAbove = GetWindow(hwnd, GW_HWNDPREV);
-        if (windowAbove != IntPtr.Zero && (GetWindowLong(windowAbove, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0)
-        {
-            DiagLog.Write("Fell below an ordinary window while topmost, putting it back on top");
-            SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-            return;
-        }
-
         // Only the few topmost windows above the clock are walked, and only a taskbar that actually covers it counts, so menus and other always-on-top windows keep their place.
         for (var above = GetWindow(hwnd, GW_HWNDPREV); above != IntPtr.Zero; above = GetWindow(above, GW_HWNDPREV))
         {
+            // Every window above a topmost one is topmost too, so an ordinary window up here means the clock fell out of the band (#215).
+            // The whole way up is checked because the clock's own hidden windows, like the one for text input, sit right above it and move with it.
+            if ((GetWindowLong(above, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0)
+            {
+                DiagLog.Write("Fell below an ordinary window while topmost, putting it back on top");
+                SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                return;
+            }
+
             if (!IsTaskbar(above) || !IsWindowVisible(above) || !GetWindowRect(above, out var taskbarRect) || !Overlaps(clockRect, taskbarRect))
                 continue;
 
