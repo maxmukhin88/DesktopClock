@@ -1,3 +1,4 @@
+using System.Windows;
 using System.Windows.Input;
 
 namespace DesktopClock.Tests;
@@ -73,5 +74,60 @@ public class WindowUtilTests
             hideFromAltTab: false);
 
         Assert.Equal(WsExTransparent, updatedStyle);
+    }
+
+    // A laptop at 1920x1080 whose lid is closed while mirroring to a projector, which then runs alone at 1280x720.
+    private static readonly Rect Laptop = new(0, 0, 1920, 1080);
+    private static readonly Rect Projector = new(0, 0, 1280, 720);
+
+    [Fact]
+    public void GetAnchoredPosition_TopRightCorner_StaysInTopRightCorner()
+    {
+        var anchor = new WindowUtil.ScreenAnchor(new Rect(1600, 20, 300, 100), Laptop);
+
+        var position = WindowUtil.GetAnchoredPosition(anchor, Projector, new Size(300, 100));
+
+        Assert.Equal(new Point(960, 20), position);
+    }
+
+    [Fact]
+    public void GetAnchoredPosition_BottomLeftCorner_StaysInBottomLeftCorner()
+    {
+        var anchor = new WindowUtil.ScreenAnchor(new Rect(10, 950, 300, 100), Laptop);
+
+        var position = WindowUtil.GetAnchoredPosition(anchor, Projector, new Size(300, 100));
+
+        Assert.Equal(new Point(10, 590), position);
+    }
+
+    [Fact]
+    public void GetAnchoredPosition_SameMonitor_KeepsPosition()
+    {
+        var anchor = new WindowUtil.ScreenAnchor(new Rect(1600, 20, 300, 100), Laptop);
+
+        var position = WindowUtil.GetAnchoredPosition(anchor, Laptop, new Size(300, 100));
+
+        Assert.Equal(new Point(1600, 20), position);
+    }
+
+    [Fact]
+    public void GetAnchoredPosition_LargerThanMonitor_StaysInsideFromTopLeft()
+    {
+        var anchor = new WindowUtil.ScreenAnchor(new Rect(100, 100, 1500, 800), Laptop);
+
+        var position = WindowUtil.GetAnchoredPosition(anchor, Projector, new Size(1500, 800));
+
+        Assert.Equal(new Point(0, 0), position);
+    }
+
+    [Fact]
+    public void GetAnchoredPosition_MonitorWithOffset_UsesItsEdges()
+    {
+        // A second monitor to the right of the first, which becomes the only one.
+        var anchor = new WindowUtil.ScreenAnchor(new Rect(1600, 20, 300, 100), Laptop);
+
+        var position = WindowUtil.GetAnchoredPosition(anchor, new Rect(1920, 0, 1280, 720), new Size(300, 100));
+
+        Assert.Equal(new Point(2880, 20), position);
     }
 }
